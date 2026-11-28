@@ -120,7 +120,7 @@ function M.cmd(workspace_dir, subcommand, ...)
             return cmd
         end
     end
-    return utils.flatten(config.devcontainers_cli_cmd, subcommand, '--workspace-folder', workspace_dir, ...)
+    return utils.flatten(config.devcontainers_cli_cmd, subcommand, '--docker-path', config.docker_cmd, '--workspace-folder', workspace_dir, ...)
 end
 
 ---@param out vim.SystemCompleted

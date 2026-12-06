@@ -137,6 +137,21 @@ local function map_source(source, map)
     end
 end
 
+---@param arguments table
+---@param key string
+---@param map fun(path: string): string?
+local function map_path_field(arguments, key, map)
+    local value = arguments[key]
+    if type(value) ~= 'string' or value == '' then
+        return
+    end
+    local mapped = map(value)
+    if mapped and mapped ~= value then
+        log.trace('map %s: %s -> %s', key, value, mapped)
+        arguments[key] = mapped
+    end
+end
+
 ---@param command string
 ---@param arguments any
 ---@param map fun(path: string): string?
@@ -147,6 +162,11 @@ local function map_request_args(command, arguments, map)
     end
 
     if command == 'setBreakpoints' then
+        map_source(arguments.source, map)
+    elseif command == 'launch' or command == 'attach' then
+        map_path_field(arguments, 'program', map)
+        map_path_field(arguments, 'cwd', map)
+        map_path_field(arguments, 'envFile', map)
         map_source(arguments.source, map)
     end
 
@@ -189,20 +209,7 @@ function M.attach_session(session)
                 local m = get_mappers(s)
                 local args = request.arguments
                 if workspace_dir and m and type(args) == 'table' and type(args.args) == 'table' and #args.args > 0 then
-                    local container_workdir
-                    if type(args.cwd) == 'string' and args.cwd ~= '' then
-                        container_workdir = m.host_to_container(args.cwd) or args.cwd
-                    end
-
-                    local cmd_args = {}
-                    if container_workdir and container_workdir ~= '' then
-                        table.insert(cmd_args, '--workdir')
-                        table.insert(cmd_args, container_workdir)
-                    end
-                    table.insert(cmd_args, '--')
-                    vim.list_extend(cmd_args, args.args)
-
-                    args.args = cli.cmd(workspace_dir, 'exec', unpack(cmd_args))
+                    args.args = cli.cmd(workspace_dir, 'exec', unpack(args.args))
                     args.cwd = workspace_dir
                 end
             end
@@ -249,7 +256,7 @@ function M.ensure_listeners()
     end
     listeners_installed = true
 
-    dap.listeners.after.initialize['devcontainers'] = function(session)
+    dap.listeners.before.initialize['devcontainers'] = function(session)
         if is_devcontainer_session(session) then
             M.attach_session(session)
         end

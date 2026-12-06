@@ -177,7 +177,7 @@ describe('devcontainers.dap', function()
     dap_mod.ensure_listeners()
     local session = make_session('/home/user/project')
 
-    listeners.after.initialize.devcontainers(session)
+    listeners.before.initialize.devcontainers(session)
 
     local args = { source = { path = '/home/user/project/src/main.c' } }
     local result = session:request('setBreakpoints', args, function() end)
@@ -190,7 +190,7 @@ describe('devcontainers.dap', function()
     dap_mod.ensure_listeners()
     local session = make_session('/home/user/project')
 
-    listeners.after.initialize.devcontainers(session)
+    listeners.before.initialize.devcontainers(session)
 
     local args = { source = { path = 'docker:///my-container/workspaces/project/src/main.c' } }
     session:request('setBreakpoints', args, function() end)
@@ -202,7 +202,7 @@ describe('devcontainers.dap', function()
     dap_mod.ensure_listeners()
     local session = make_session('/home/user/project')
 
-    listeners.after.initialize.devcontainers(session)
+    listeners.before.initialize.devcontainers(session)
 
     local args = { source = { path = 'podman:///my-container/workspaces/project/src/main.c' } }
     session:request('setBreakpoints', args, function() end)
@@ -219,7 +219,7 @@ describe('devcontainers.dap', function()
       end,
     }
 
-    listeners.after.initialize.devcontainers(session)
+    listeners.before.initialize.devcontainers(session)
 
     local args = { source = { path = '/home/user/project/src/main.c' } }
     session:request('setBreakpoints', args)
@@ -244,7 +244,7 @@ describe('devcontainers.dap', function()
       },
     }
 
-    listeners.after.initialize.devcontainers(session)
+    listeners.before.initialize.devcontainers(session)
 
     local request = {
       command = 'runInTerminal',
@@ -261,8 +261,69 @@ describe('devcontainers.dap', function()
     assert.equals('/home/user/project', request.arguments.cwd)
     assert.same({
       'devcontainer', 'exec', '--workspace-folder', '/home/user/project',
-      '--workdir', '/workspaces/project',
-      '--', 'python', 'app.py',
+      'python', 'app.py',
     }, request.arguments.args)
+  end)
+
+  it('maps launch request program and cwd host paths to container paths', function()
+    dap_mod.ensure_listeners()
+    local session = make_session('/home/user/project')
+
+    listeners.before.initialize.devcontainers(session)
+
+    local args = {
+      program = '/home/user/project/src/main.py',
+      cwd = '/home/user/project',
+    }
+    session:request('launch', args, function() end)
+
+    assert.equals('/workspaces/project/src/main.py', session._last_request.arguments.program)
+    assert.equals('/workspaces/project', session._last_request.arguments.cwd)
+  end)
+
+  it('leaves non-workspace and explicit container launch paths unchanged', function()
+    dap_mod.ensure_listeners()
+    local session = make_session('/home/user/project')
+
+    listeners.before.initialize.devcontainers(session)
+
+    local args = {
+      program = '/usr/bin/python3',
+      cwd = '/workspaces/project',
+    }
+    session:request('launch', args, function() end)
+
+    assert.equals('/usr/bin/python3', session._last_request.arguments.program)
+    assert.equals('/workspaces/project', session._last_request.arguments.cwd)
+  end)
+
+  it('maps docker URI launch program to container path', function()
+    dap_mod.ensure_listeners()
+    local session = make_session('/home/user/project')
+
+    listeners.before.initialize.devcontainers(session)
+
+    local args = {
+      program = 'docker:///my-container/workspaces/project/src/main.py',
+    }
+    session:request('launch', args, function() end)
+
+    assert.equals('/workspaces/project/src/main.py', session._last_request.arguments.program)
+  end)
+
+  it('maps attach request program and cwd host paths to container paths', function()
+    dap_mod.ensure_listeners()
+    local session = make_session('/home/user/project')
+
+    listeners.before.initialize.devcontainers(session)
+
+    local args = {
+      program = '/home/user/project/src/main.py',
+      cwd = '/home/user/project',
+    }
+    session:request('attach', args, function() end)
+
+    assert.equals('/workspaces/project/src/main.py', session._last_request.arguments.program)
+    assert.equals('/workspaces/project', session._last_request.arguments.cwd)
   end)
 end)

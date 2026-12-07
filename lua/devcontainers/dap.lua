@@ -1,93 +1,22 @@
 local M = {}
 
 local dap = require('dap')
-local cache = require('devcontainers.cache')
 local cli = require('devcontainers.cli')
-local docker = require('devcontainers.docker')
 local log = require('devcontainers.log').dap
+local path_mappers = require('devcontainers.path_mappers')
 
 local listeners_installed = false
 
----@param path string
----@param from string
----@param to string
----@return string?
-local function replace_prefix(path, from, to)
-    if path == from then
-        return to
-    end
-    local prefix = from
-    if not vim.endswith(prefix, '/') then
-        prefix = prefix .. '/'
-    end
-    if vim.startswith(path, prefix) then
-        return to .. path:sub(#from + 1)
-    end
-    return nil
-end
-
----@param uri string
----@return string? container
----@return string? path
-local function parse_container_uri(uri)
-    local scheme = uri:match('^([a-zA-Z]+[a-zA-Z0-9.+-]*):')
-    if scheme ~= 'docker' and scheme ~= 'podman' then
-        return nil, nil
-    end
-    local container, path = uri:match('^[a-zA-Z]+[a-zA-Z0-9.+-]*://?/?([^/]+)(/.*)')
-    if container and path then
-        return container, path
-    end
-    return nil, nil
-end
+---@class devcontainers.dap.Mappers
+---@field plain devcontainers.path_mappers.Mappers
+---@field uri devcontainers.path_mappers.Mappers
 
 ---@param workspace_dir string
----@return { host_to_container: fun(path: string): string?, container_to_host: fun(path: string): string? }
+---@return devcontainers.dap.Mappers
 local function make_mappers(workspace_dir)
-    local info = cache.get(workspace_dir)
-    local remote_dir = info.remote_dir
-    local container_name = info.container_name
-    if vim.startswith(container_name, '/') then
-        container_name = container_name:sub(2)
-    end
-
-    local function host_to_container(path)
-        if type(path) ~= 'string' or path == '' then
-            return nil
-        end
-
-        local container, container_path = parse_container_uri(path)
-        if container and container_path then
-            local name = container
-            if vim.startswith(name, '/') then
-                name = name:sub(2)
-            end
-            if name == container_name then
-                return container_path
-            end
-            return nil
-        end
-
-        return replace_prefix(path, workspace_dir, remote_dir)
-    end
-
-    local function container_to_host(path)
-        if type(path) ~= 'string' or path == '' then
-            return nil
-        end
-        local mapped = replace_prefix(path, remote_dir, workspace_dir)
-        if mapped then
-            return mapped
-        end
-        if vim.startswith(path, '/') then
-            return docker.uri_from_container_name(info.container_name, vim.fs.normalize(path))
-        end
-        return nil
-    end
-
     return {
-        host_to_container = host_to_container,
-        container_to_host = container_to_host,
+        plain = path_mappers.make_plain(workspace_dir),
+        uri = path_mappers.make_uri(workspace_dir),
     }
 end
 
@@ -101,7 +30,7 @@ local function get_workspace_dir(session)
 end
 
 ---@param session dap.Session
----@return { host_to_container: fun(path: string): string?, container_to_host: fun(path: string): string? }?
+---@return devcontainers.dap.Mappers?
 local function get_mappers(session)
     local workspace_dir = get_workspace_dir(session)
     if not workspace_dir then
@@ -154,20 +83,22 @@ end
 
 ---@param command string
 ---@param arguments any
----@param map fun(path: string): string?
+---@param mappers devcontainers.dap.Mappers
 ---@return any
-local function map_request_args(command, arguments, map)
+local function map_request_args(command, arguments, mappers)
     if type(arguments) ~= 'table' then
         return arguments
     end
 
+    local map_path = mappers.plain.client2server
+
     if command == 'setBreakpoints' then
-        map_source(arguments.source, map)
+        map_source(arguments.source, map_path)
     elseif command == 'launch' or command == 'attach' then
-        map_path_field(arguments, 'program', map)
-        map_path_field(arguments, 'cwd', map)
-        map_path_field(arguments, 'envFile', map)
-        map_source(arguments.source, map)
+        map_path_field(arguments, 'program', map_path)
+        map_path_field(arguments, 'cwd', map_path)
+        map_path_field(arguments, 'envFile', map_path)
+        map_source(arguments.source, map_path)
     end
 
     return arguments
@@ -193,7 +124,7 @@ function M.attach_session(session)
         if is_devcontainer_session(self) then
             local m = get_mappers(self)
             if m then
-                arguments = map_request_args(command, arguments, m.host_to_container)
+                arguments = map_request_args(command, arguments, m)
             end
         end
         return orig_request(self, command, arguments, on_result)
@@ -271,7 +202,7 @@ function M.ensure_listeners()
             if not mappers then
                 return
             end
-            visit(response, mappers.container_to_host)
+            visit(response, mappers.plain.server2client)
         end
     end
 
@@ -284,7 +215,7 @@ function M.ensure_listeners()
             if not mappers then
                 return
             end
-            visit(body, mappers.container_to_host)
+            visit(body, mappers.plain.server2client)
         end
     end
 

@@ -6,12 +6,9 @@ local log = require('devcontainers.log').paths
 local cache = require('devcontainers.cache')
 local docker = require('devcontainers.docker')
 local docker_cmd = require('devcontainers.config').docker_cmd
+local path_mappers = require('devcontainers.path_mappers')
 
-local augroup = vim.api.nvim_create_augroup('devcontainers.paths', { clear = true })
-
-local URI_SCHEME_PATTERN = '^([a-zA-Z]+[a-zA-Z0-9.+-]*):.*'
--- -- file://host/path
--- local FILE_URI_PATTERN = '^file://([^/]*)/(.*)'
+local augroup = vim.api.nvim_create_augroup('devcontainers.lsp.paths', { clear = true })
 
 ---@param item devcontainers.LspTypeIter.Item
 local function item_is_uri(item)
@@ -36,7 +33,7 @@ local function map_uri(map_fn, ctx, value)
     assert(mt == nil or mt == context_to_string_mt) -- currently we assume these are temporary tables
     setmetatable(ctx, context_to_string_mt)
 
-    if type(value) ~= 'string' or not value:match(URI_SCHEME_PATTERN) then
+    if type(value) ~= 'string' or not value:match(path_mappers.URI_SCHEME_PATTERN) then
         log.error('%s : not an URI: %s', ctx, vim.inspect(value))
         return
     end
@@ -55,9 +52,6 @@ local function map_uri(map_fn, ctx, value)
 
     return value
 end
-
---- List of tuples (from, to), first has highest priority
----@alias devcontainer.PathMappings { [1]: string, [2]: string }[]
 
 local ensure_docker_handlers_loaded = utils.lazy(function()
     if package.loaded['netman'] then -- ok, netman.nvim available
@@ -88,66 +82,55 @@ local ensure_docker_handlers_loaded = utils.lazy(function()
 end)
 
 ---@param workspace_dir string
----@return table<string, fun(path: string): string?>
+---@return devcontainers.path_mappers.PerDirection<devcontainers.path_mappers.MapFn>
 local function make_path_mappers(workspace_dir)
-    local info = cache.get(workspace_dir)
+    local uri_mappers = path_mappers.make_uri(workspace_dir)
 
-    ---@type devcontainers.rpc.PerDirection<devcontainer.PathMappings>
-    local path_mappings = {
-        server2client = {
-            { info.remote_dir, workspace_dir },
-        },
-        client2server = {
-            { workspace_dir, info.remote_dir },
-        },
-    }
-
-
-    ---@type table<string, fun(path: string): string?>
+    ---@type devcontainers.path_mappers.PerDirection<devcontainers.path_mappers.MapFn>
     local mappers = {}
 
-    for dir, dir_mappings in pairs(path_mappings) do
-        mappers[dir] = function(uri)
-            local scheme = assert(uri:match(URI_SCHEME_PATTERN), 'URI without scheme')
+    mappers.client2server = function(uri)
+        local scheme = assert(uri:match(path_mappers.URI_SCHEME_PATTERN), 'URI without scheme')
+
+        if scheme == 'file' or scheme == 'docker' or scheme == 'podman' then
+            local mapped = uri_mappers.client2server(uri)
+            if mapped then
+                return mapped
+            end
 
             if scheme == 'file' then
-                -- Try to find matching path mapping and return the path with the remapped prefix
-                local path = vim.uri_to_fname(uri)
-                for _, mapping in ipairs(dir_mappings) do
-                    local from, to = unpack(mapping)
-                    local _, end_ = string.find(path, from, 1, true)
-                    if end_ then
-                        return vim.uri_from_fname(to .. path:sub(end_ + 1))
-                    end
-                end
-
-                -- If no path mapping matches
-                if dir == 'client2server' then
-                    log.warn('Invalid path sent to server in container: %s', uri)
-                else -- server2client
-                    -- fall back to docker URIs translation
-                    ensure_docker_handlers_loaded()
-                    return docker.uri_from_container_name(info.container_name, vim.fs.abspath(path))
-                end
-            elseif scheme == 'docker' or scheme == 'podman' then
-                if dir == 'server2client' then
-                    -- We don't expect paths from within a container
-                    log.warn('Server sent URI with "%s" scheme: %s', docker_cmd, uri)
-                else -- client2server
-                    -- Sending buffer to the server - translate to the in-container path
-                    local container, path = docker.parse_uri(uri)
-                    if not container then
-                        log.warn('Could not parse container URI: %s', uri)
-                    elseif container ~= info.container_name then
-                        log.warn('Sending docker path with container "%s" to server in container "%s"', container, info.container_name)
-                    else
-                        return vim.uri_from_fname(assert(path))
-                    end
-                end
+                log.warn('Invalid path sent to server in container: %s', uri)
             else
-                log.warn('Unsupported scheme: %s', uri)
+                local container, _ = docker.parse_uri(uri)
+                if not container then
+                    log.warn('Could not parse container URI: %s', uri)
+                elseif container ~= uri_mappers.container_name then
+                    log.warn('Sending docker path with container "%s" to server in container "%s"', container, uri_mappers.container_name)
+                end
             end
+            return nil
         end
+
+        log.warn('Unsupported scheme: %s', uri)
+        return nil
+    end
+
+    mappers.server2client = function(uri)
+        local scheme = assert(uri:match(path_mappers.URI_SCHEME_PATTERN), 'URI without scheme')
+
+        if scheme == 'file' then
+            local mapped = uri_mappers.server2client(uri)
+            if mapped and mapped:match(path_mappers.URI_SCHEME_PATTERN) and not vim.startswith(mapped, 'file://') then
+                ensure_docker_handlers_loaded()
+            end
+            return mapped
+        elseif scheme == 'docker' or scheme == 'podman' then
+            log.warn('Server sent URI with "%s" scheme: %s', docker_cmd, uri)
+            return nil
+        end
+
+        log.warn('Unsupported scheme: %s', uri)
+        return nil
     end
 
     return mappers

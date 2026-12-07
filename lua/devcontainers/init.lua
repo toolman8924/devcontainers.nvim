@@ -63,7 +63,7 @@ function M.on_new_config(config, root_dir)
     log.debug('on_new_config(%s): cmd=%s', config.name, utils.lazy_inspect_oneline(config.cmd))
 
     -- Setup path mappings
-    config.cmd = require('devcontainers.paths').setup(config, root_dir)
+    config.cmd = require('devcontainers.lsp.paths').setup(config, root_dir)
     log.debug('on_new_config(%s): added path translation', config.name)
 end
 
@@ -102,7 +102,7 @@ local function make_lsp_cmd(get_cmd, opts)
         local utils = require('devcontainers.utils')
         local cli = require('devcontainers.cli')
         local log = require('devcontainers.log')()
-        local paths = require('devcontainers.paths')
+        local paths = require('devcontainers.lsp.paths')
         local rpc = require('devcontainers.lsp.rpc')
 
         log.trace('make_cmd()(%s): root_dir=%s, cmd=%s, cmd_env=%s', config.name, config.root_dir, utils.lazy_inspect_oneline(cmd), utils.lazy_inspect_oneline(config.cmd_env))
